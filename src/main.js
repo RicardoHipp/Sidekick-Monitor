@@ -22,7 +22,7 @@ const {
 } = require("./windows-audio");
 const { getWeatherData } = require("./weather");
 const { createSpotifyService } = require("./spotify");
-const { needsOwnReader, readAdapterCounters, createAdapterStatsReader } = require("./network-stats");
+const { needsOwnReader, startCounterProcess, createAdapterSampler } = require("./network-stats");
 const { getForegroundApp, getWindowMetadata, sendMediaKeys, sendAppKeys, closeWindowsHelper } = require("./windows-helper");
 
 let mainWindow = null;
@@ -416,11 +416,12 @@ async function getCachedSystemInfo(key, ttl, getter, fallback) {
   return pending;
 }
 
-const readAdapterStats = createAdapterStatsReader(() => readAdapterCounters(powerShellExecutable));
+const adapterSampler = createAdapterSampler(() => startCounterProcess(powerShellExecutable));
 
 async function getNetworkStats() {
   const iface = await si.networkInterfaceDefault();
-  return needsOwnReader(iface) ? readAdapterStats(iface) : si.networkStats();
+  if (needsOwnReader(iface)) return adapterSampler.readStats(iface);
+  return getCachedSystemInfo("networkStats", currentGame ? 30 * 1000 : 15 * 1000, () => si.networkStats(), []);
 }
 
 async function getSystemData() {
@@ -438,7 +439,7 @@ async function getSystemData() {
     getCachedSystemInfo("osInfo", 60 * 60 * 1000, () => si.osInfo(), { platform: "Windows", distro: "Windows", release: "", arch: "", hostname: "" }),
     getCachedSystemInfo("graphics", currentGame ? 30 * 1000 : 15 * 1000, () => si.graphics(), { controllers: [] }),
     getCachedSystemInfo("time", 0, () => si.time(), fallbackTime),
-    getCachedSystemInfo("networkStats", currentGame ? 30 * 1000 : 15 * 1000, getNetworkStats, []),
+    getNetworkStats().catch(() => []),
     getCachedSystemInfo("networkPing", 30 * 1000, () => si.inetLatency("1.1.1.1"), null),
   ]);
 
@@ -575,6 +576,7 @@ app.on("before-quit", () => {
   if (metadataTimer) clearInterval(metadataTimer);
   closeAudioBridge();
   closeWindowsHelper();
+  adapterSampler.stop();
 });
 
 ipcMain.handle("get-system-data", () => getSystemData());
